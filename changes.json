@@ -1,0 +1,59 @@
+{
+  "src/openxr_bridge.cpp": {
+    "before": "834c8234b92cbf5e9f207700ef4f2fa01fba6279156f6285ba1a14e85c45088c",
+    "after": "f61722bb24e2473dbee58692fe111b6778afce93318ae9da8514adfd52abd1a8",
+    "edits": [
+      [
+        38,
+        38,
+        "\nvoid hookPresent(IDXGISwapChain* swapchain);\n"
+      ],
+      [
+        309,
+        309,
+        "    // Frame statistics, logged every ten seconds while the headset renders.\n    struct FrameStats {\n        Clock::time_point windowStart{}, lastSubmit{}, waitReturned{};\n        unsigned submitted = 0, skipped = 0, presents = 0;\n        double waitMs = 0, workMs = 0, maxIntervalMs = 0, presentMs = 0;\n        Clock::time_point nextArmCheck{};\n        bool dumpArmed = false;\n    } stats;\n\n    static double ms(Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); }\n\n    void recordFrame(bool submit) {\n        const auto now = Clock::now();\n        if (stats.windowStart == Clock::time_point{}) stats.windowStart = now;\n        if (submit) {\n            ++stats.submitted;\n            if (stats.lastSubmit != Clock::time_point{})\n                stats.maxIntervalMs = std::max(stats.maxIntervalMs, ms(now - stats.lastSubmit));\n            stats.lastSubmit = now;\n        } else {\n            ++stats.skipped;\n        }\n        if (stats.waitReturned != Clock::time_point{}) stats.workMs += ms(now - stats.waitReturned);\n        const double window = ms(now - stats.windowStart);\n        if (window < 10000) return;\n        const unsigned frames = std::max(1u, stats.submitted + stats.skipped);\n        log(\"Frames: %.1f submitted/s, %u skipped, display %.2f ms, wait %.2f ms, game %.2f ms, \"\n            \"present %.2f ms x%u, worst gap %.1f ms.\\n\",\n            stats.submitted * 1000.0 / window, stats.skipped, frame.predictedDisplayPeriod / 1e6,\n            stats.waitMs / frames, stats.workMs / frames,\n            stats.presents ? stats.presentMs / stats.presents : 0.0, stats.presents, stats.maxIntervalMs);\n        const auto keep = stats.lastSubmit;\n        stats = FrameStats{};\n        stats.windowStart = now;\n        stats.lastSubmit = keep;\n    }\n\n    // Writes the left eye as t4k-eye.ppm once when t4k-dump-eye exists in the\n    // working directory, then deletes the arm file. Diagnostics only.\n    void maybeDumpEye() {\n        const auto now = Clock::now();\n        if (now < stats.nextArmCheck) return;\n        stats.nextArmCheck = now + std::chrono::seconds(1);\n        if (GetFileAttributesA(\"t4k-dump-eye\") == INVALID_FILE_ATTRIBUTES) return;\n        DeleteFileA(\"t4k-dump-eye\");\n        D3D11_TEXTURE2D_DESC desc = sourceDesc;\n        desc.Usage = D3D11_USAGE_STAGING;\n        desc.BindFlags = 0;\n        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;\n        desc.MiscFlags = 0;\n        desc.MipLevels = 1;\n        desc.ArraySize = 1;\n        ComPtr<ID3D11Device> device;\n        context->GetDevice(&device);\n        ComPtr<ID3D11Texture2D> staging;\n        if (desc.SampleDesc.Count != 1 || FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) {\n            log(\"Eye dump unavailable for format %u, %u samples.\\n\", unsigned(desc.Format), desc.SampleDesc.Count);\n            return;\n        }\n        context->CopyResource(staging.Get(), source.Get());\n        D3D11_MAPPED_SUBRESOURCE mapped{};\n        if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return;\n        const bool bgra = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;\n        if (auto* file = std::fopen(\"t4k-eye.ppm\", \"wb\")) {\n            std::fprintf(file, \"P6\\n%u %u\\n255\\n\", desc.Width, desc.Height);\n            std::vector<unsigned char> row(desc.Width * 3);\n            for (UINT y = 0; y < desc.Height; ++y) {\n                const auto* in = static_cast<const unsigned char*>(mapped.pData) + y * mapped.RowPitch;\n                for (UINT x = 0; x < desc.Width; ++x) {\n                    row[x * 3 + 0] = in[x * 4 + (bgra ? 2 : 0)];\n                    row[x * 3 + 1] = in[x * 4 + 1];\n                    row[x * 3 + 2] = in[x * 4 + (bgra ? 0 : 2)];\n                }\n                std::fwrite(row.data(), 1, row.size(), file);\n            }\n            std::fclose(file);\n            log(\"Dumped the left eye (%ux%u, format %u) to t4k-eye.ppm.\\n\", desc.Width, desc.Height, unsigned(desc.Format));\n        }\n        context->Unmap(staging.Get(), 0);\n    }\n"
+      ],
+      [
+        352,
+        352,
+        "        // T4K_EYE_SCALE multiplies the runtime's recommended size per axis, for\n        // runtimes whose per-app resolution setting doesn't reach OpenXR apps\n        // (SteamVR on the Steam Frame). The runtime's maximum still applies.\n        double scale = 1.0;\n        char scaleText[16]{};\n        if (GetEnvironmentVariableA(\"T4K_EYE_SCALE\", scaleText, sizeof scaleText) > 0) {\n            const double requested = std::atof(scaleText);\n            if (requested >= 0.25 && requested <= 4.0) scale = requested;\n        }\n        for (auto& view : sizes) {\n            view.recommendedImageRectWidth = UINT(std::lround(view.recommendedImageRectWidth * scale));\n            view.recommendedImageRectHeight = UINT(std::lround(view.recommendedImageRectHeight * scale));\n        }\n        if (scale != 1.0) log(\"Eye size scaled by %.3f per axis (T4K_EYE_SCALE).\\n\", scale);\n"
+      ],
+      [
+        535,
+        535,
+        "        if (swapchain) hookPresent(swapchain);\n"
+      ],
+      [
+        551,
+        551,
+        "        const auto waitStart = Clock::now();\n"
+      ],
+      [
+        552,
+        552,
+        "        stats.waitReturned = Clock::now();\n        stats.waitMs += ms(stats.waitReturned - waitStart);\n"
+      ],
+      [
+        594,
+        594,
+        "        if (eyeIndex == 0) maybeDumpEye();\n"
+      ],
+      [
+        632,
+        632,
+        "        recordFrame(submit);\n"
+      ],
+      [
+        698,
+        698,
+        "// The desktop window's Present must not pace the game while the headset runs:\n// xrWaitFrame already does, and a vsynced Present on a slower desktop display\n// (the Frame's theater window) caps the headset at the desktop rate.\n// T4K_PRESENT_SYNC=native keeps the game's own sync interval.\nusing PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);\nPresentFn nativePresent = nullptr;\n\nbool keepNativePresentSync() {\n    static const bool keep = [] {\n        char value[16]{};\n        return GetEnvironmentVariableA(\"T4K_PRESENT_SYNC\", value, sizeof value) > 0 && std::strcmp(value, \"native\") == 0;\n    }();\n    return keep;\n}\n\nHRESULT STDMETHODCALLTYPE xrPresent(IDXGISwapChain* swapchain, UINT syncInterval, UINT flags) {\n    auto& xr = bridge();\n    const bool headset = xr.running && !xr.disabled;\n    if (headset && !keepNativePresentSync()) syncInterval = 0;\n    const auto start = Clock::now();\n    const HRESULT result = nativePresent(swapchain, syncInterval, flags);\n    if (headset) {\n        xr.stats.presentMs += DirectOpenXr::ms(Clock::now() - start);\n        ++xr.stats.presents;\n    }\n    return result;\n}\n\nvoid hookPresent(IDXGISwapChain* swapchain) {\n    static bool hooked = false;\n    if (hooked) return;\n    hooked = true;\n    auto** table = *reinterpret_cast<void***>(swapchain);\n    constexpr int presentSlot = 8;  // IUnknown (3) + IDXGIObject (4) + IDXGIDeviceSubObject (1)\n    DWORD old = 0;\n    if (!VirtualProtect(&table[presentSlot], sizeof(void*), PAGE_READWRITE, &old)) {\n        log(\"Present hook unavailable.\\n\");\n        return;\n    }\n    nativePresent = reinterpret_cast<PresentFn>(table[presentSlot]);\n    table[presentSlot] = reinterpret_cast<void*>(&xrPresent);\n    VirtualProtect(&table[presentSlot], sizeof(void*), old, &old);\n    log(\"Hooked the desktop Present (%s sync while the headset runs).\\n\",\n        keepNativePresentSync() ? \"native\" : \"no\");\n}\n\n"
+      ],
+      [
+        749,
+        750,
+        "    const ULONGLONG now = GetTickCount64();\n    DWORD result = gamepad().read(index, state, readPad, now);\n    // Test-only: T4K_AUTOPLAY=1 drives a pad pattern for unattended gameplay\n    // measurements: tap A every 300 ms (through the menus, then firing in play).\n    // Stick input would keep moving the level-select cursor, so there is none.\n    static const bool autoplay = [] {\n        char value[4]{};\n        return GetEnvironmentVariableA(\"T4K_AUTOPLAY\", value, sizeof value) > 0 && value[0] == '1';\n    }();\n    if (autoplay && index == 0 && state) {\n        static const ULONGLONG start = now;\n        const ULONGLONG t = now - start;\n        if (t > 3000) {\n            if (t % 300 < 120) state->Gamepad.wButtons |= XINPUT_GAMEPAD_A;\n            state->dwPacketNumber = DWORD(now / 20) + 1;\n            result = ERROR_SUCCESS;\n        }\n    }\n    return result;\n"
+      ]
+    ],
+    "script": false
+  }
+}
